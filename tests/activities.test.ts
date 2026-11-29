@@ -68,6 +68,27 @@ test('compressible chunks take less space and page across a legacy plain-text ch
   } finally { store.close(); }
 });
 
+test('a cancelled inbox item no longer retains an undelivered replay payload', async () => {
+  const { store, send } = await fixture();
+  try {
+    send('inbox.enqueued', { inboxID: 'cancelled', item: { type: 'user', payload: { text: 'Cancelled input' } } });
+    send('inbox.cancelled', { inboxID: 'cancelled' });
+    assert.equal(store.get('replay:inbox:s:cancelled'), undefined);
+  } finally { store.close(); }
+});
+
+test('host deletion ends in-flight replay for eventual retention without erasing its captured body', async () => {
+  const { store, send } = await fixture();
+  try {
+    send('text.delta', { assistantMessageID: 'm', ordinal: 0, delta: 'Captured before deletion' });
+    send('deleted');
+    const row = store.activities.get('s', 'm:text:0')!;
+    assert.equal(row.status, 'interrupted');
+    assert.equal(store.snapshot('s')?.turn?.ended, row.ended);
+    assert.equal(store.activities.detail('s', row.id, 'output').text, 'Captured before deletion');
+  } finally { store.close(); }
+});
+
 test('direct shell timeout is a failure and stores the exposed output text with its truncation evidence', async () => {
   const { store, send, activities } = await fixture();
   try {

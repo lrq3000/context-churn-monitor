@@ -78,6 +78,8 @@ export interface State {
   alerts: Alert[];
   alerting?: AlertPolicyState;
   revision: number;
+  /** Retention removed the latest completed turn's historical rows; keep the reducer's counters without recreating them. */
+  retiredTurn?: string;
 }
 export interface Config extends AlertSettings {
   span: number;

@@ -9,6 +9,11 @@ export class GlobalAlertService {
   private recovery = { recovered: 0, limitations: [] as string[], omittedLimitations: 0 };
   constructor(private history: AlertHistory) {}
   async handle(url: URL, method: string, input?: unknown): Promise<unknown | undefined> {
+    if (url.pathname === '/replay-settings') {
+      if (method === 'GET') return this.history.replay.read();
+      if (method === 'POST') return this.history.replay.save(input);
+      throw new Error('Unsupported replay settings method');
+    }
     if (url.pathname === '/notification-settings') {
       if (method === 'GET') return this.history.settings();
       if (method === 'POST') return this.history.setSettings(input as AlertSettings);

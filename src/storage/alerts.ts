@@ -6,6 +6,7 @@ import type { AlertSettings } from '../core/alerts.js';
 import type { Database } from './store.js';
 import { openDatabase } from './database.js';
 import { BackendRegistry } from './backend-registry.js';
+import { ReplaySettings } from './replay-policy.js';
 
 export interface ThresholdEvent {
   id: string; at: number; sessionId: string; directory: string; title?: string;
@@ -26,6 +27,7 @@ const rank: Record<ThresholdEvent['delivery'], number> = { recorded: 0, attempte
 /** A single user-wide WAL database bounds retained events, not merely the currently rendered page. */
 export class AlertHistory {
   readonly backends: BackendRegistry;
+  readonly replay: ReplaySettings;
   private constructor(private db: Database) {
     db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000;
       CREATE TABLE IF NOT EXISTS alert_settings (id INTEGER PRIMARY KEY CHECK(id=1),data TEXT NOT NULL);
@@ -33,6 +35,7 @@ export class AlertHistory {
       CREATE INDEX IF NOT EXISTS threshold_events_order ON threshold_events(at DESC,id DESC);
       CREATE TABLE IF NOT EXISTS alert_sources (id TEXT PRIMARY KEY,directory TEXT NOT NULL,path TEXT NOT NULL);`);
     this.backends = new BackendRegistry(db);
+    this.replay = new ReplaySettings(db);
   }
   static async open(path = alertsPath()): Promise<AlertHistory> { return new AlertHistory(await openDatabase(path)); }
   settings(): AlertSettings {

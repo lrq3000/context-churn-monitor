@@ -1,4 +1,7 @@
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
+export const activityAge = "coalesce(json_extract(data,'$.ended'),json_extract(data,'$.at'))";
+export const pruneQueueSchema = `CREATE TABLE IF NOT EXISTS replay_pruned_bodies (
+  session TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(session,id))`;
 /** Indexed metadata keeps polling bounded. Append-only body chunks avoid rewriting an ever-growing reasoning/tool stream for every token. */
 export class ActivityStore {
     db;
@@ -13,7 +16,8 @@ export class ActivityStore {
       CREATE INDEX IF NOT EXISTS activities_turn ON activities(session,turn_number,seq);
       CREATE INDEX IF NOT EXISTS activities_message ON activities(session,message,seq);
       CREATE TABLE IF NOT EXISTS activity_channels (session TEXT NOT NULL,id TEXT NOT NULL,channel TEXT NOT NULL,total INTEGER NOT NULL,PRIMARY KEY(session,id,channel));
-      CREATE TABLE IF NOT EXISTS activity_chunks (session TEXT NOT NULL,id TEXT NOT NULL,channel TEXT NOT NULL,start INTEGER NOT NULL,size INTEGER NOT NULL,text TEXT NOT NULL,PRIMARY KEY(session,id,channel,start));`);
+      CREATE TABLE IF NOT EXISTS activity_chunks (session TEXT NOT NULL,id TEXT NOT NULL,channel TEXT NOT NULL,start INTEGER NOT NULL,size INTEGER NOT NULL,text TEXT NOT NULL,PRIMARY KEY(session,id,channel,start));
+      ${pruneQueueSchema};`);
     }
     get(session, id) {
         const row = this.db.prepare('SELECT seq,data FROM activities WHERE session=? AND id=?').get(session, id);
@@ -34,6 +38,11 @@ export class ActivityStore {
         return this.get(session, next.id);
     }
     write(session, id, channel, text, append = false) {
+        if (this.db.prepare('SELECT 1 FROM replay_pruned_bodies WHERE session=? AND id=?').get(session, id)) {
+            // A late event can recreate an evicted activity. Drop the old generation before writing its new body.
+            this.db.prepare('DELETE FROM activity_chunks WHERE session=? AND id=?').run(session, id);
+            this.db.prepare('DELETE FROM replay_pruned_bodies WHERE session=? AND id=?').run(session, id);
+        }
         if (!append) {
             this.db.prepare('DELETE FROM activity_chunks WHERE session=? AND id=? AND channel=?').run(session, id, channel);
             this.db.prepare('DELETE FROM activity_channels WHERE session=? AND id=? AND channel=?').run(session, id, channel);

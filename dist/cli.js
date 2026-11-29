@@ -7,11 +7,13 @@ import { CodexAdapter } from './adapters/codex/adapter.js';
 import { Backend } from './reports/backend.js';
 import { AlertHistory } from './storage/alerts.js';
 import { AlertPipeline } from './alerts/pipeline.js';
+import { queueReplay, scheduleReplay } from './storage/replay-scheduler.js';
 const root = process.env.CONTEXT_MONITOR_DATA ?? process.env.PLUGIN_DATA ?? join(homedir(), '.local', 'share', 'context-churn-monitor', 'codex');
+const replay = join(root, 'replay-v2');
 const command = process.argv[2];
 try {
     const history = await AlertHistory.open();
-    const store = await Store.open(join(root, 'replay-v2', 'codex.sqlite'), {}, false, { directory: process.cwd(), settings: () => history.settings() });
+    const store = await Store.open(join(replay, 'codex.sqlite'), {}, false, { directory: process.cwd(), settings: () => history.settings() });
     const pipeline = new AlertPipeline(history, store, process.cwd());
     await pipeline.reconcile();
     if (command === 'hook') {
@@ -30,13 +32,15 @@ try {
         // Empty JSON is valid for Stop and never adds developer context or blocks the user's turn.
         process.stdout.write('{}');
         store.close();
+        queueReplay(replay, history.replay);
         history.close();
     }
     else if (command === 'serve') {
         const path = join(root, 'codex.backend.json');
         const backend = await Backend.start(store, { directory: process.cwd(), descriptorPath: path, registry: history.backends });
+        const stopReplay = scheduleReplay(replay, history.replay);
         console.log(`Context Monitor pairing file: ${path}`);
-        const stop = async () => { await backend.close(); store.close(); history.close(); process.exit(0); };
+        const stop = async () => { await stopReplay(); await backend.close(); store.close(); history.close(); process.exit(0); };
         process.once('SIGTERM', stop);
         process.once('SIGINT', stop);
     }

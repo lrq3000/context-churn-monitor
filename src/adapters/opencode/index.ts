@@ -11,6 +11,7 @@ import { OpenCodeGeneration } from '../../analysis/opencode.js';
 import { OpenChamberNotifications } from './notifications.js';
 import { AlertHistory } from '../../storage/alerts.js';
 import { AlertPipeline } from '../../alerts/pipeline.js';
+import { scheduleReplay } from '../../storage/replay-scheduler.js';
 
 /** A location-scoped plugin uses durable event IDs for deduplication and keeps reports outside session messages. The plain typed object also loads from native extension folders without installed SDK dependencies. */
 export default {
@@ -21,7 +22,8 @@ export default {
     const root = options.dataDir ?? process.env.CONTEXT_MONITOR_DATA ?? join(homedir(), '.local', 'share', 'context-churn-monitor');
     const key = createHash('sha256').update(directory).digest('hex').slice(0, 20);
     const history = await AlertHistory.open();
-    const store = await Store.open(join(root, 'replay-v2', `${key}.sqlite`), options.monitor, false, { directory, settings: () => history.settings() });
+    const replay = join(root, 'replay-v2');
+    const store = await Store.open(join(replay, `${key}.sqlite`), options.monitor, false, { directory, settings: () => history.settings() });
     const adapter = new OpenCodeAdapter(store);
     const notifications = new OpenChamberNotifications(directory, async (sessionID, signal) => (await ctx.session.get({ sessionID }, { signal })).title);
     const alerts = new AlertPipeline(history, store, directory, event => {
@@ -56,7 +58,7 @@ export default {
       try { if (JSON.parse(event.frame).type === 'response.create') adapter.attempt(event.sessionID, 'websocket'); }
       catch { /* Non-request control frames are not model attempts. */ }
     });
-    const types = ['session.inbox.enqueued', 'session.inbox.delivered', 'session.step.started', 'session.step.ended', 'session.step.failed', 'session.compaction.started', 'session.compaction.delta', 'session.compaction.ended', 'session.compaction.failed', 'session.execution.succeeded', 'session.execution.failed', 'session.execution.interrupted', 'session.tool.input.started', 'session.tool.input.delta', 'session.tool.input.ended', 'session.tool.called', 'session.tool.progress', 'session.tool.success', 'session.tool.failed', 'session.text.started', 'session.text.delta', 'session.text.ended', 'session.reasoning.started', 'session.reasoning.delta', 'session.reasoning.ended', 'session.skill.activated', 'session.shell.started', 'session.shell.ended', 'session.retry.scheduled', 'session.synthetic', 'session.instructions.updated', 'session.agent.selected', 'session.model.selected', 'session.moved', 'session.revert.committed', 'model.updated'] as const;
+    const types = ['session.inbox.enqueued', 'session.inbox.delivered', 'session.inbox.cancelled', 'session.step.started', 'session.step.ended', 'session.step.failed', 'session.compaction.started', 'session.compaction.delta', 'session.compaction.ended', 'session.compaction.failed', 'session.execution.succeeded', 'session.execution.failed', 'session.execution.interrupted', 'session.tool.input.started', 'session.tool.input.delta', 'session.tool.input.ended', 'session.tool.called', 'session.tool.progress', 'session.tool.success', 'session.tool.failed', 'session.text.started', 'session.text.delta', 'session.text.ended', 'session.reasoning.started', 'session.reasoning.delta', 'session.reasoning.ended', 'session.skill.activated', 'session.shell.started', 'session.shell.ended', 'session.retry.scheduled', 'session.synthetic', 'session.instructions.updated', 'session.agent.selected', 'session.model.selected', 'session.moved', 'session.revert.committed', 'model.updated'] as const;
     const task = (async () => {
       try {
         for await (const event of ctx.event.subscribe({ types: ['session.deleted', ...types], signal: controller.signal })) {
@@ -70,6 +72,7 @@ export default {
         }
       } catch (error) { if (!controller.signal.aborted) console.error('[context-monitor] Event subscription ended', error); }
     })();
-    return async () => { controller.abort(); await Promise.all([hook.dispose(), requestHook.dispose(), responseHook.dispose(), socketHook.dispose()]); await task; await backend.close(); await generation.dispose(); store.close(); history.close(); };
+    const stopReplay = scheduleReplay(replay, history.replay);
+    return async () => { controller.abort(); await Promise.all([hook.dispose(), requestHook.dispose(), responseHook.dispose(), socketHook.dispose(), stopReplay()]); await task; await backend.close(); await generation.dispose(); store.close(); history.close(); };
   },
 } satisfies Plugin.Plugin;

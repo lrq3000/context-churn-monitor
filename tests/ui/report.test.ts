@@ -101,6 +101,20 @@ test('replay filters, expands, preserves state and exports without invoking a mo
       assert.match(await frame.locator('#pairing .pair-note').innerText(), /automatically/i);
       await frame.locator('#pairing > summary').click();
     });
+    await t.test('the global replay controls load their defaults and save an independent budget', async () => {
+      await frame.getByText('Replay storage — all projects', { exact: true }).click();
+      const cleanup = frame.getByRole('checkbox', { name: 'Automatically delete replay older than 7 days' });
+      const budget = frame.getByRole('spinbutton', { name: /Disk budget per replay folder/ });
+      await frame.locator('#replay-auto-cleanup:enabled').waitFor();
+      assert.equal(await cleanup.isChecked(), true);
+      assert.equal(await budget.inputValue(), '0');
+      await cleanup.uncheck();
+      await budget.fill('1024');
+      await frame.getByRole('button', { name: 'Save replay settings' }).click();
+      await frame.getByText('Saved. The policy applies from the next background cleanup pass.', { exact: true }).waitFor();
+      assert.deepEqual(history.replay.read(), { autoCleanup: false, maxMiB: 1024 });
+      await frame.getByText('Replay storage — all projects', { exact: true }).click();
+    });
     await frame.getByLabel('Search activities').fill('file2');
     await page.waitForFunction(() => document.querySelector('iframe')!.contentDocument?.querySelectorAll('details[data-activity]').length === 1);
     assert.equal(await frame.locator('details[data-activity]').first().getAttribute('data-activity'), 'activity2');

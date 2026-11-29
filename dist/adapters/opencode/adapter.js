@@ -44,6 +44,7 @@ export class OpenCodeAdapter {
             if (this.store.get(`seen:opencode:${event.id}`))
                 return;
             if (event.type === 'session.deleted') {
+                this.store.activities.interrupt(session, event.created, 'The host deleted the session before this activity finished.');
                 this.store.clearMark(session, event.created);
                 this.store.set(`seen:opencode:${event.id}`, true);
                 return;
