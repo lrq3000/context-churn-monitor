@@ -33,6 +33,7 @@ test('replay keeps first activity order, canonical text and full tool input/outp
     const rows = activities();
     assert.deepEqual(rows.map((a: any) => a.kind), ['user', 'thinking', 'tool']);
     assert.equal(rows[0].title, 'Inspect the bridge');
+    assert.equal(store.get('replay:inbox:s:u'), undefined, 'delivery must not retain a second copy of the input');
     assert.equal(rows[1].title, 'Check the descriptor');
     assert.equal(rows[2].title, 'npm test');
     assert.equal(rows[2].label, 'Shell command');
@@ -49,6 +50,21 @@ test('replay keeps first activity order, canonical text and full tool input/outp
     assert.equal(all, text);
     assert.equal(store.activities.detail('s', rows[2].id, 'input').text, '{"command":"npm test"}');
     assert.throws(() => store.activities.detail('other', rows[2].id, 'output'));
+  } finally { store.close(); }
+});
+
+test('compressible chunks take less space and page across a legacy plain-text chunk', async () => {
+  const { store, activities } = await fixture();
+  try {
+    const id = activities()[0].id;
+    store.db.prepare('INSERT INTO activity_chunks VALUES(?,?,?,?,?,?)').run('s', id, 'output', 0, 3, 'old');
+    store.db.prepare('INSERT INTO activity_channels VALUES(?,?,?,?)').run('s', id, 'output', 3);
+    const text = 'é😀\0→'.repeat(1000);
+    store.activities.write('s', id, 'output', text, true);
+    assert.equal(store.activities.detail('s', id, 'output', 1, 6).text, 'ldé😀\0→');
+    assert.equal(store.activities.detail('s', id, 'output', 3).text, text);
+    const stored = store.db.prepare("SELECT sum(length(cast(text as blob))) AS bytes FROM activity_chunks WHERE channel='output'").get();
+    assert.ok(stored.bytes < 500, `retained ${stored.bytes} bytes`);
   } finally { store.close(); }
 });
 

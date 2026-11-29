@@ -641,6 +641,7 @@ var import_node_fs4 = require("node:fs");
 var import_node_crypto3 = require("node:crypto");
 
 // src/storage/activities.ts
+var import_node_zlib = require("node:zlib");
 var ActivityStore = class {
   constructor(db, snapshot, readOnly = false) {
     this.db = db;
@@ -681,7 +682,10 @@ var ActivityStore = class {
     const insert = this.db.prepare("INSERT INTO activity_chunks VALUES(?,?,?,?,?,?)");
     let chunk = "", size = 0;
     const flush = () => {
-      if (size) insert.run(session, id, channel, start2, size, chunk);
+      if (!size) return;
+      const bytes = Buffer.byteLength(chunk);
+      const packed = bytes >= 256 ? (0, import_node_zlib.deflateRawSync)(chunk, { level: 1 }) : void 0;
+      insert.run(session, id, channel, start2, size, packed && packed.length < bytes ? packed : chunk);
       start2 += size;
       chunk = "";
       size = 0;
@@ -706,7 +710,11 @@ var ActivityStore = class {
     const first = this.db.prepare("SELECT start FROM activity_chunks WHERE session=? AND id=? AND channel=? AND start<=? ORDER BY start DESC LIMIT 1").get(session, id, channel, offset)?.start ?? offset;
     const rows = this.db.prepare(`SELECT start,text FROM activity_chunks
       WHERE session=? AND id=? AND channel=? AND start>=? AND start<? ORDER BY start`).all(session, id, channel, first, end);
-    return { text: rows.map((row) => Array.from(row.text).slice(Math.max(0, offset - row.start), end - row.start).join("")).join(""), offset, next: end < total ? end : null, total };
+    const text = rows.map((row) => {
+      const chunk = typeof row.text === "string" ? row.text : (0, import_node_zlib.inflateRawSync)(row.text, { maxOutputLength: 64e3 }).toString("utf8");
+      return Array.from(chunk).slice(Math.max(0, offset - row.start), end - row.start).join("");
+    }).join("");
+    return { text, offset, next: end < total ? end : null, total };
   }
   list(session, query = {}) {
     const limit = Math.max(1, Math.min(200, Math.trunc(query.limit ?? 100)));

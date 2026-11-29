@@ -106,6 +106,7 @@ export class OpenCodeActivity {
             write(row, 'input', typeof text === 'string' ? text : JSON.stringify(text));
             if (item.payload?.files?.length)
                 write(row, 'metadata', JSON.stringify({ attachments: item.payload.files }, null, 2));
+            this.store.db.prepare('DELETE FROM kv WHERE key=?').run(`replay:inbox:${session}:${d.inboxID}`);
             return;
         }
         if (type.startsWith('execution.')) {

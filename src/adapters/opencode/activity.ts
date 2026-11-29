@@ -88,6 +88,7 @@ export class OpenCodeActivity {
       const row = a.update(session, { ...base, id: `input:${d.inboxID}`, kind: item.type === 'user' ? 'user' : 'system', label: item.type === 'user' ? 'User' : 'Continuation', title: excerpt(text) || 'Delivered input', status: 'completed' });
       write(row, 'input', typeof text === 'string' ? text : JSON.stringify(text));
       if (item.payload?.files?.length) write(row, 'metadata', JSON.stringify({ attachments: item.payload.files }, null, 2));
+      this.store.db.prepare('DELETE FROM kv WHERE key=?').run(`replay:inbox:${session}:${d.inboxID}`);
       return;
     }
     if (type.startsWith('execution.')) {

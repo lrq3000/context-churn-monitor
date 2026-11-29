@@ -1,3 +1,4 @@
+import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import type { Database } from './store.js';
 import type { State } from '../core/types.js';
 import type { Activity, ActivityQuery, BodyChannel, BodyPage } from '../core/activity.js';
@@ -40,7 +41,14 @@ export class ActivityStore {
     // Bound canonical values as well as deltas. Code-point iteration retains NUL and astral characters without allocating an array for the entire body.
     const insert = this.db.prepare('INSERT INTO activity_chunks VALUES(?,?,?,?,?,?)');
     let chunk = '', size = 0;
-    const flush = () => { if (size) insert.run(session, id, channel, start, size, chunk); start += size; chunk = ''; size = 0; };
+    const flush = () => {
+      if (!size) return;
+      const bytes = Buffer.byteLength(chunk);
+      // SQLite's existing TEXT column also accepts BLOBs. The value type identifies the codec, so old rows need no migration.
+      const packed = bytes >= 256 ? deflateRawSync(chunk, { level: 1 }) : undefined;
+      insert.run(session, id, channel, start, size, packed && packed.length < bytes ? packed : chunk);
+      start += size; chunk = ''; size = 0;
+    };
     for (const point of text) { chunk += point; if (++size === 16000) flush(); }
     flush();
     this.db.prepare('INSERT OR REPLACE INTO activity_channels VALUES(?,?,?,?)').run(session, id, channel, start);
@@ -60,7 +68,11 @@ export class ActivityStore {
     const first = this.db.prepare('SELECT start FROM activity_chunks WHERE session=? AND id=? AND channel=? AND start<=? ORDER BY start DESC LIMIT 1').get(session, id, channel, offset)?.start ?? offset;
     const rows = this.db.prepare(`SELECT start,text FROM activity_chunks
       WHERE session=? AND id=? AND channel=? AND start>=? AND start<? ORDER BY start`).all(session, id, channel, first, end);
-    return { text: rows.map(row => Array.from(row.text as string).slice(Math.max(0, offset - row.start), end - row.start).join('')).join(''), offset, next: end < total ? end : null, total };
+    const text = rows.map(row => {
+      const chunk = typeof row.text === 'string' ? row.text : inflateRawSync(row.text, { maxOutputLength: 64000 }).toString('utf8');
+      return Array.from(chunk).slice(Math.max(0, offset - row.start), end - row.start).join('');
+    }).join('');
+    return { text, offset, next: end < total ? end : null, total };
   }
 
   list(session: string, query: ActivityQuery = {}): { items: Activity[]; next: number | null } {
