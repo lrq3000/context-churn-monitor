@@ -33,6 +33,13 @@ class ReportPanel {
       <details id="pairing" class="report-only"><summary>Connection settings (advanced)</summary><p class="pair-note muted">Connects automatically to this project's registered backend. Use a manual descriptor only to override the connection or select between multiple backends. Credentials remain in the local service.</p><label>Manual backend descriptor path<input id="descriptor" placeholder="Absolute path to ….backend.json"></label><div id="pair-button" class="buttons"></div></details>
       <div id="metrics" class="metrics"></div><div id="chart"></div><p id="quality" class="muted"></p>
       <div class="toolbar"><label><span><input id="warnings" type="checkbox" checked> Automatic warnings</span></label><label><span><input id="details-toggle" type="checkbox" checked> Step details</span></label><div id="view-button"></div></div>
+      <details id="replay-storage" class="report-only">
+        <summary>Replay storage — all projects</summary>
+        <div class="toolbar"><label><span><input id="replay-auto-cleanup" type="checkbox" disabled> Automatically delete replay older than 7 days</span></label>
+        <label>Disk budget per replay folder (MiB; 0 disables it)<input id="replay-max-mib" type="number" min="0" max="1048576" step="1" disabled></label><div id="save-replay-settings"></div></div>
+        <p class="muted">The optional budget removes the oldest eligible replay first. New capture continues. Host conversations and exported reports are kept.</p>
+        <p id="replay-feedback" class="muted" role="status"></p><p id="replay-error" role="alert"></p>
+      </details>
       <section id="global-alerts" class="report-only"></section>
       <div id="report" class="report-only">
         <div class="replay-heading"><div><h2>Activity replay</h2><p class="muted">The conversation’s activity, in the order it happened.</p></div></div>
@@ -68,6 +75,7 @@ class ReportPanel {
       await this.request('/settings', 'POST', { span: Number(this.input('span').value), lookback: Number(this.input('lookback').value) });
       if (current()) this.reset();
     });
+    this.replaySettings();
     this.input('warnings').onchange = () => void this.run(async current => { await this.request('/settings', 'POST', { warnings: this.input('warnings').checked }); if (current()) this.reset(); });
     this.input('details-toggle').onchange = () => { document.querySelector('#report')!.toggleAttribute('hidden', !this.input('details-toggle').checked); };
     for (const id of ['scope', 'activity-filter']) document.querySelector(`#${id}`)!.addEventListener('change', () => this.reset());
@@ -96,6 +104,35 @@ class ReportPanel {
   }
 
   private input(id: string): HTMLInputElement { return document.querySelector(`#${id}`)!; }
+  private replaySettings(): void {
+    const details = document.querySelector<HTMLDetailsElement>('#replay-storage')!;
+    const cleanup = this.input('replay-auto-cleanup'), budget = this.input('replay-max-mib');
+    const display = (settings: { autoCleanup: boolean; maxMiB: number }) => {
+      cleanup.checked = settings.autoCleanup; budget.value = String(settings.maxMiB);
+    };
+    const busy = (value: boolean) => { cleanup.disabled = budget.disabled = button.disabled = value; };
+    mountButton(document.querySelector('#save-replay-settings')!, {
+      label: 'Save replay settings', variant: 'outline', size: 'sm', onClick: () => {
+        const input = { autoCleanup: cleanup.checked, maxMiB: budget.valueAsNumber };
+        this.text('replay-feedback', '');
+        busy(true);
+        void this.request('/replay-settings', 'POST', input).then(display).then(() => {
+          this.text('replay-error', '');
+          this.text('replay-feedback', 'Saved. The policy applies from the next background cleanup pass.');
+        }).catch(error => this.text('replay-error', String(error))).finally(() => busy(false));
+      },
+    });
+    const button = document.querySelector<HTMLButtonElement>('#save-replay-settings button')!;
+    busy(true);
+    let loaded = false, loading = false;
+    details.addEventListener('toggle', () => {
+      if (!details.open || loaded || loading) return;
+      loading = true;
+      void this.request('/replay-settings').then(display).then(() => {
+        loaded = true; busy(false); this.text('replay-error', '');
+      }).catch(error => this.text('replay-error', String(error))).finally(() => { loading = false; });
+    });
+  }
   private clearContext(): void {
     // Clear synchronously, before the next backend response, so a removed/changed session cannot display another conversation's evidence.
     this.context++;
@@ -147,6 +184,7 @@ class ReportPanel {
       if (!this.compact && this.revision !== (result.state?.revision ?? 0)) {
         const page = await this.request('/activities', 'GET', undefined, { limit: '50', offset: String(this.offset), scope: this.input('scope').value, kind: this.input('activity-filter').value, q: this.input('activity-search').value });
         if (epoch !== this.epoch) return;
+        if (!page.items.length && this.offset > 0) { this.reset(); return; }
         this.drawActivities(page.items, page.requests);
         this.next = page.next;
         this.text('page-label', page.items.length ? `Activities ${this.offset + 1}–${this.offset + page.items.length}` : 'No activities');

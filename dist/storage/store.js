@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { configure, Monitor } from '../core/monitor.js';
-import { ActivityStore } from './activities.js';
+import { ActivityStore, activityAge } from './activities.js';
 import { openDatabase } from './database.js';
 import { alertSource } from './alerts.js';
 /** SQLite provides crash-safe transactions and indexed pagination across short-lived Codex processes and long-lived OpenCode plugins. */
@@ -21,7 +21,12 @@ export class Store {
             this.activities = new ActivityStore(db, session => this.snapshot(session), true);
             return;
         }
-        db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000;
+        db.exec('PRAGMA busy_timeout=3000');
+        // New replay files can release free pages in bounded batches without a full database rewrite.
+        const fresh = db.prepare('PRAGMA page_count').get().page_count === 0;
+        if (fresh)
+            db.exec('PRAGMA auto_vacuum=INCREMENTAL');
+        db.exec(`PRAGMA journal_mode=WAL;
       CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, state TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS events (session TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(session,id));
       CREATE TABLE IF NOT EXISTS turns (session TEXT NOT NULL, id TEXT NOT NULL, number INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(session,id));
@@ -35,6 +40,8 @@ export class Store {
       CREATE TABLE IF NOT EXISTS threshold_marks (session TEXT PRIMARY KEY,at INTEGER NOT NULL,data TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS threshold_marks_order ON threshold_marks(at DESC,session) WHERE json_array_length(data,'$.hits')>0;`);
         this.activities = new ActivityStore(db, session => this.snapshot(session));
+        if (fresh)
+            db.exec(`CREATE INDEX IF NOT EXISTS replay_activity_age ON activities(${activityAge}) WHERE status NOT IN ('running','streaming')`);
     }
     static async open(path, config = {}, readOnly = false, alertContext) {
         configure(config);
@@ -91,7 +98,7 @@ export class Store {
                 // Implicit completion below can itself cross an EMA threshold; include that transition in outbox detection.
                 const beforeAlerts = new Set(monitor.state.alerts.map(alert => alert.id));
                 // Save an automatically closed preceding turn before the reducer replaces its active record.
-                if (event.type === 'turn' && monitor.state.turn && monitor.state.turn.id !== event.turnId) {
+                if (event.type === 'turn' && monitor.state.turn && monitor.state.turn.ended === undefined && monitor.state.turn.id !== event.turnId) {
                     monitor.accept({ type: 'complete', id: `${event.id}:previous`, at: event.at });
                     this.saveRecords(session, monitor.state);
                 }
@@ -129,7 +136,7 @@ export class Store {
     }
     saveRecords(session, state) {
         const t = state.turn, step = state.step;
-        if (t)
+        if (t && (step || t.id !== state.retiredTurn))
             this.db.prepare('INSERT OR REPLACE INTO turns VALUES (?,?,?,?)').run(session, t.id, t.number, JSON.stringify(t));
         if (step)
             this.db.prepare('INSERT OR REPLACE INTO steps VALUES (?,?,?,?,?,?)').run(session, step.id, step.turnNumber, step.number, step.growth, JSON.stringify(step));
@@ -148,7 +155,13 @@ export class Store {
     }
     clearMark(session, at) {
         // Session IDs are not reused. Retain a tombstone to suppress older source copies and delayed terminal events, not to erase replay evidence.
-        const record = { sessionId: session, turn: this.snapshot(session)?.turn?.number ?? 0, at, updated: at, hits: [], deleted: true };
+        const turn = this.snapshot(session)?.turn;
+        if (turn && turn.ended === undefined) {
+            // Deletion definitively ends an unfinished turn. Keep its evidence eligible for retention without synthesizing an EMA sample or alert.
+            this.db.prepare("UPDATE sessions SET state=json_set(state,'$.turn.ended',?,'$.turn.interrupted',json('true')) WHERE id=?").run(at, session);
+            this.db.prepare("UPDATE turns SET data=json_set(data,'$.ended',?,'$.interrupted',json('true')) WHERE session=? AND id=?").run(at, session, turn.id);
+        }
+        const record = { sessionId: session, turn: turn?.number ?? 0, at, updated: at, hits: [], deleted: true };
         this.db.prepare('INSERT OR REPLACE INTO threshold_marks VALUES(?,?,?)').run(session, at, JSON.stringify(record));
     }
     marks(limit = 200, after) {

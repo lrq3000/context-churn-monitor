@@ -9,6 +9,13 @@ export class GlobalAlertService {
         this.history = history;
     }
     async handle(url, method, input) {
+        if (url.pathname === '/replay-settings') {
+            if (method === 'GET')
+                return this.history.replay.read();
+            if (method === 'POST')
+                return this.history.replay.save(input);
+            throw new Error('Unsupported replay settings method');
+        }
         if (url.pathname === '/notification-settings') {
             if (method === 'GET')
                 return this.history.settings();

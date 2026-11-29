@@ -91,6 +91,13 @@ test('authenticated global alert routes need no project, session or backend pair
   try {
     await ready(5000);
     assert.equal((await fetch(origin + '/health')).status, 401);
+    assert.equal((await fetch(origin + '/replay-settings')).status, 401);
+    const replaySettings = () => fetch(origin + '/replay-settings', { headers });
+    assert.deepEqual(await (await replaySettings()).json(), { autoCleanup: true, maxMiB: 0 });
+    const saveReplay = (value: unknown) => fetch(origin + '/replay-settings', { method: 'POST', headers, body: JSON.stringify(value) });
+    assert.equal((await saveReplay({ autoCleanup: false, maxMiB: 100 })).status, 200);
+    assert.equal((await saveReplay({ autoCleanup: false, maxMiB: -1 })).status, 400);
+    assert.deepEqual(await (await replaySettings()).json(), { autoCleanup: false, maxMiB: 100 });
     for (let i = 0; i < 50 && !marks.length; i++) await delay(100);
     assert.deepEqual(marks[0], { target: { sessionId: 'marked' }, mark: { icon: 'pulse', tone: 'warning', text: 'Turn 1: compactions live 2 ≥ 2' } }, 'Startup restores the native mark with no open panel');
     assert.equal((await fetch(origin + '/notifications')).status, 401);

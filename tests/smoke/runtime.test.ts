@@ -86,9 +86,21 @@ for (const runtime of ['openai-compatible', 'openai', 'anthropic']) test(`instal
   await new Promise<void>(r => retired.close(() => r()));
   mkdirSync(join(profile, 'monitor'));
   const descriptorName = `${createHash('sha256').update(project).digest('hex').slice(0, 20)}.backend.json`;
+  const replay = join(profile, 'monitor', 'replay-v2');
+  const database = join(replay, descriptorName.replace('.backend.json', '.sqlite'));
+  const dormant = join(replay, '00000000000000000000.sqlite');
+  if (runtime === 'openai-compatible') {
+    const old = Date.now() - 8 * 86400000;
+    const seed = await Store.open(dormant);
+    seed.ingest('expired', [{ type: 'turn', id: 'u', turnId: 'u', at: old }, { type: 'complete', id: 'c', at: old }]);
+    seed.activities.update('expired', { id: 'past', turnId: 'u', turnNumber: 1, kind: 'tool', label: 'Past replay', title: 'Past replay', at: old, status: 'completed' });
+    seed.activities.write('expired', 'past', 'output', 'Old replay content');
+    seed.close();
+  }
   writeFileSync(join(profile, 'monitor', descriptorName), JSON.stringify({ version: 1, url: `http://127.0.0.1:${retiredPort}`, token: 's'.repeat(64), instance: 'retired-fixture', directory: project }));
-  const env = { ...process.env, XDG_CONFIG_HOME: join(profile, 'config'), XDG_DATA_HOME: join(profile, 'data'), XDG_STATE_HOME: join(profile, 'state'), XDG_CACHE_HOME: join(profile, 'cache'), OPENCODE_CONFIG: join(project, 'opencode.json'), OPENCODE_CONFIG_CONTENT: JSON.stringify(config), OPENCODE_DISABLE_AUTOUPDATE: '1', CONTEXT_MONITOR_ALERTS_PATH: join(profile, 'alerts.sqlite'), OPENCHAMBER_AGENT_TOOL_URL: `http://127.0.0.1:${(notifications.address() as any).port}`, OPENCHAMBER_AGENT_TOOL_TOKEN: 'notification-fixture-only' };
-  const child = spawn(process.env.CONTEXT_MONITOR_OPENCODE ?? 'opencode', ['serve', '--hostname', '127.0.0.1', '--port', String(port)], { cwd: project, env: { ...env, CONTEXT_MONITOR_FIXTURE_KEY: 'local-test-only' }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const env = { ...process.env, HOME: profile, USERPROFILE: profile, XDG_CONFIG_HOME: join(profile, 'config'), XDG_DATA_HOME: join(profile, 'data'), XDG_STATE_HOME: join(profile, 'state'), XDG_CACHE_HOME: join(profile, 'cache'), OPENCODE_CONFIG: join(project, 'opencode.json'), OPENCODE_CONFIG_CONTENT: JSON.stringify(config), OPENCODE_DISABLE_AUTOUPDATE: '1', CONTEXT_MONITOR_ALERTS_PATH: join(profile, 'alerts.sqlite'), CONTEXT_MONITOR_REPLAY_AUTO_CLEANUP: '1', CONTEXT_MONITOR_REPLAY_MAX_MIB: '0', OPENCHAMBER_AGENT_TOOL_URL: `http://127.0.0.1:${(notifications.address() as any).port}`, OPENCHAMBER_AGENT_TOOL_TOKEN: 'notification-fixture-only' };
+  const entry = process.env.CONTEXT_MONITOR_OPENCODE_ENTRY;
+  const child = spawn(process.env.CONTEXT_MONITOR_OPENCODE ?? 'opencode', [...(entry ? [entry] : []), 'serve', '--hostname', '127.0.0.1', '--port', String(port)], { cwd: project, env: { ...env, ...(entry ? { ELECTRON_RUN_AS_NODE: '1' } : {}), CONTEXT_MONITOR_FIXTURE_KEY: 'local-test-only' }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '';
   child.stdout.on('data', d => output += d); child.stderr.on('data', d => output += d);
   try {
@@ -118,7 +130,7 @@ for (const runtime of ['openai-compatible', 'openai', 'anthropic']) test(`instal
     const descriptors = readdirSync(join(profile, 'monitor')).filter(name => name.endsWith('.backend.json'));
     assert.equal(descriptors.length, 1, JSON.stringify(result));
     const descriptor = JSON.parse(readFileSync(join(profile, 'monitor', descriptors[0]), 'utf8'));
-    assert.notEqual(descriptor.instance, 'retired-fixture', 'Real Bun startup must replace a retired descriptor, including its native connection-refused error shape');
+    assert.notEqual(descriptor.instance, 'retired-fixture', 'Native startup must replace a retired descriptor, including its connection-refused error shape');
     assert.deepEqual(alertHistory.backends.paths(project), [join(profile, 'monitor', descriptors[0])], 'The real location-scoped plugin must publish its custom-root descriptor for automatic GUI discovery');
     const health = await fetch(descriptor.url + '/health', { headers: { Authorization: `Bearer ${descriptor.token}`, 'X-Context-Monitor-Instance': descriptor.instance } });
     assert.equal(health.status, 200);
@@ -129,9 +141,9 @@ for (const runtime of ['openai-compatible', 'openai', 'anthropic']) test(`instal
       assert.equal(prompt.status, 200, await prompt.text());
     } else {
       // Other transports exercise the native generation route; lifecycle accounting is independently covered above with an actual request.
-      const database = readdirSync(join(profile, 'monitor', 'replay-v2')).find(name => name.endsWith('.sqlite'))!;
-      const store = await Store.open(join(profile, 'monitor', 'replay-v2', database));
-      store.ingest(sessionID, [{ id: 'u', type: 'turn', turnId: 'u', at: 1 }, { id: 's', type: 'step', stepId: 's', at: 2 }, { id: 'c', type: 'complete', at: 3 }]);
+      const store = await Store.open(database);
+      const at = Date.now();
+      store.ingest(sessionID, [{ id: 'u', type: 'turn', turnId: 'u', at }, { id: 's', type: 'step', stepId: 's', at: at + 1 }, { id: 'c', type: 'complete', at: at + 2 }]);
       store.close();
     }
     const monitor = async (path: string, input?: unknown) => {
@@ -148,8 +160,7 @@ for (const runtime of ['openai-compatible', 'openai', 'anthropic']) test(`instal
       assert.equal(retrySteps.items[0].attempt.status, 503);
       assert.equal(retrySteps.items[1].attempt.status, 200);
       assert.equal(retrySteps.items[0].growth, null, 'Failed attempts cannot invent occupancy');
-      const database = readdirSync(join(profile, 'monitor', 'replay-v2')).find(name => name.endsWith('.sqlite'))!;
-      const captured = await Store.open(join(profile, 'monitor', 'replay-v2', database), {}, true);
+      const captured = await Store.open(database, {}, true);
       try {
         const activities = captured.activities.list(sessionID).items;
         assert.ok(activities.some(a => a.kind === 'user' && a.title === 'Reply with one brief local test response.'), 'Native delivered user payload must be captured');
@@ -157,6 +168,11 @@ for (const runtime of ['openai-compatible', 'openai', 'anthropic']) test(`instal
         assert.ok(answer, 'Native text lifecycle must reach the subscribed adapter');
         assert.equal(captured.activities.detail(sessionID, answer.id, 'output').text, 'Local diagnosis');
       } finally { captured.close(); }
+      const idle = await Store.open(dormant, {}, true);
+      try {
+        for (let i = 0; i < 50 && idle.activities.get('expired', 'past'); i++) await delay(100);
+        assert.equal(idle.activities.get('expired', 'past'), undefined, 'Native setup must sweep the dormant store without another project opening it');
+      } finally { idle.close(); }
       for (const missing of [true, false]) {
         omitUsage = missing;
         const nextTurn = snapshot.state.turn.number + 1;
@@ -193,7 +209,7 @@ for (const runtime of ['openai-compatible', 'openai', 'anthropic']) test(`instal
     const before = snapshot.state.revision;
     const exported = await monitor('/export', { format: 'json' });
     const exportedReport = JSON.parse(readFileSync(exported.path, 'utf8'));
-    assert.equal(exportedReport.snapshot.revision, before, 'Native Bun worker exports a consistent SQLite snapshot');
+    assert.equal(exportedReport.snapshot.revision, before, 'The native worker exports a consistent SQLite snapshot');
     assert.ok(exportedReport.steps.length >= 1);
     const job = await monitor('/analysis/prepare', { mode: 'configured' });
     const claim = { id: job.id, digest: job.digest, consent: true };
@@ -215,8 +231,7 @@ for (const runtime of ['openai-compatible', 'openai', 'anthropic']) test(`instal
     assert.equal(resultJob.status, 'uncertain');
     assert.equal(providerRequests.length - requestCount, 1, 'One consent must permit only one outgoing provider attempt, including retryable HTTP failures');
     if (runtime === 'openai-compatible') {
-      const database = readdirSync(join(profile, 'monitor', 'replay-v2')).find(name => name.endsWith('.sqlite'))!;
-      const captured = await Store.open(join(profile, 'monitor', 'replay-v2', database), {}, true);
+      const captured = await Store.open(database, {}, true);
       try {
         assert.ok(captured.marks().some(mark => mark.sessionId === sessionID), 'The real primary turn must have a qualifying mark projection before deletion');
         const removed = await fetch(`http://127.0.0.1:${port}/api/session/${sessionID}`, { method: 'DELETE', headers: { Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}` } });

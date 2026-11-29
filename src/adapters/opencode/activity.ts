@@ -18,6 +18,10 @@ export class OpenCodeActivity {
   event(event: NativeEvent): void {
     const d = event.data, session = d.sessionID, type = event.type.replace('session.', '');
     const a = this.store.activities, state = this.store.snapshot(session);
+    if (type === 'inbox.cancelled') {
+      this.store.db.prepare('DELETE FROM kv WHERE key IN (?,?)').run(`replay:inbox:${session}:${d.inboxID}`, `inbox:${session}:${d.inboxID}`);
+      return;
+    }
     if (type === 'inbox.enqueued') {
       const item = d.item?.payload?.files ? { ...d.item, payload: { ...d.item.payload, files: d.item.payload.files.map((file: any) => this.attachment(file)) } } : d.item;
       this.store.set(`replay:inbox:${session}:${d.inboxID}`, item); return;
@@ -88,6 +92,7 @@ export class OpenCodeActivity {
       const row = a.update(session, { ...base, id: `input:${d.inboxID}`, kind: item.type === 'user' ? 'user' : 'system', label: item.type === 'user' ? 'User' : 'Continuation', title: excerpt(text) || 'Delivered input', status: 'completed' });
       write(row, 'input', typeof text === 'string' ? text : JSON.stringify(text));
       if (item.payload?.files?.length) write(row, 'metadata', JSON.stringify({ attachments: item.payload.files }, null, 2));
+      this.store.db.prepare('DELETE FROM kv WHERE key=?').run(`replay:inbox:${session}:${d.inboxID}`);
       return;
     }
     if (type.startsWith('execution.')) {

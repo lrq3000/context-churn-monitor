@@ -546,6 +546,58 @@ async function openDatabase(path, readOnly = false) {
   return name === "bun:sqlite" ? new sqlite.Database(path, readOnly ? { readonly: true } : { create: true }) : new sqlite.DatabaseSync(path, { readOnly });
 }
 
+// src/storage/replay-policy.ts
+var defaultReplayPolicy = { autoCleanup: true, maxMiB: 0 };
+var replaySweepInterval = 5 * 6e4;
+var ReplaySettings = class {
+  constructor(db) {
+    this.db = db;
+    db.exec(`CREATE TABLE IF NOT EXISTS replay_settings (id INTEGER PRIMARY KEY CHECK(id=1),data TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS replay_sweeps (root TEXT PRIMARY KEY,next INTEGER NOT NULL);`);
+  }
+  db;
+  read() {
+    return this.saved() ?? { ...defaultReplayPolicy };
+  }
+  saved() {
+    const row = this.db.prepare("SELECT data FROM replay_settings WHERE id=1").get();
+    return row && JSON.parse(row.data);
+  }
+  save(input) {
+    if (!input || typeof input !== "object") throw new Error("Invalid replay storage settings");
+    const { autoCleanup, maxMiB } = input;
+    if (typeof autoCleanup !== "boolean" || !Number.isSafeInteger(maxMiB) || maxMiB < 0 || maxMiB > 1048576) {
+      throw new Error("Set automatic cleanup to on or off and enter 0\u20131048576 MiB for the replay budget.");
+    }
+    const policy = { autoCleanup, maxMiB };
+    this.db.prepare("INSERT OR REPLACE INTO replay_settings VALUES(1,?)").run(JSON.stringify(policy));
+    return policy;
+  }
+  effective() {
+    const saved = this.saved();
+    if (saved) return saved;
+    const value = process.env.CONTEXT_MONITOR_REPLAY_MAX_MIB;
+    const budget = value && /^\d+$/.test(value) ? Number(value) : -1;
+    const cleanup = process.env.CONTEXT_MONITOR_REPLAY_AUTO_CLEANUP;
+    return {
+      autoCleanup: cleanup === "0" ? false : defaultReplayPolicy.autoCleanup,
+      maxMiB: budget >= 0 && budget <= 1048576 ? budget : defaultReplayPolicy.maxMiB
+    };
+  }
+  claim(root, now = Date.now()) {
+    if (this.db.prepare("SELECT next FROM replay_sweeps WHERE root=?").get(root)?.next > now) return;
+    const effective = this.effective();
+    if (!effective.autoCleanup && !effective.maxMiB) return;
+    return this.db.prepare(`INSERT INTO replay_sweeps VALUES(?,?) ON CONFLICT(root) DO UPDATE
+      SET next=excluded.next WHERE replay_sweeps.next<=? RETURNING next`).get(root, now + replaySweepInterval, now)?.next;
+  }
+  current(root, until, policy) {
+    if (Date.now() >= until || this.db.prepare("SELECT next FROM replay_sweeps WHERE root=?").get(root)?.next !== until) return false;
+    const active = this.effective();
+    return active.autoCleanup === policy.autoCleanup && active.maxMiB === policy.maxMiB;
+  }
+};
+
 // src/storage/alerts.ts
 var alertSource = (path, directory) => {
   const absolute = (0, import_node_path5.resolve)(path), identity = process.platform === "win32" ? absolute.toLowerCase() : absolute;
@@ -564,9 +616,11 @@ var AlertHistory = class _AlertHistory {
       CREATE INDEX IF NOT EXISTS threshold_events_order ON threshold_events(at DESC,id DESC);
       CREATE TABLE IF NOT EXISTS alert_sources (id TEXT PRIMARY KEY,directory TEXT NOT NULL,path TEXT NOT NULL);`);
     this.backends = new BackendRegistry(db);
+    this.replay = new ReplaySettings(db);
   }
   db;
   backends;
+  replay;
   static async open(path = alertsPath()) {
     return new _AlertHistory(await openDatabase(path));
   }
@@ -641,6 +695,10 @@ var import_node_fs4 = require("node:fs");
 var import_node_crypto3 = require("node:crypto");
 
 // src/storage/activities.ts
+var import_node_zlib = require("node:zlib");
+var activityAge = "coalesce(json_extract(data,'$.ended'),json_extract(data,'$.at'))";
+var pruneQueueSchema = `CREATE TABLE IF NOT EXISTS replay_pruned_bodies (
+  session TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(session,id))`;
 var ActivityStore = class {
   constructor(db, snapshot, readOnly = false) {
     this.db = db;
@@ -651,7 +709,8 @@ var ActivityStore = class {
       CREATE INDEX IF NOT EXISTS activities_turn ON activities(session,turn_number,seq);
       CREATE INDEX IF NOT EXISTS activities_message ON activities(session,message,seq);
       CREATE TABLE IF NOT EXISTS activity_channels (session TEXT NOT NULL,id TEXT NOT NULL,channel TEXT NOT NULL,total INTEGER NOT NULL,PRIMARY KEY(session,id,channel));
-      CREATE TABLE IF NOT EXISTS activity_chunks (session TEXT NOT NULL,id TEXT NOT NULL,channel TEXT NOT NULL,start INTEGER NOT NULL,size INTEGER NOT NULL,text TEXT NOT NULL,PRIMARY KEY(session,id,channel,start));`);
+      CREATE TABLE IF NOT EXISTS activity_chunks (session TEXT NOT NULL,id TEXT NOT NULL,channel TEXT NOT NULL,start INTEGER NOT NULL,size INTEGER NOT NULL,text TEXT NOT NULL,PRIMARY KEY(session,id,channel,start));
+      ${pruneQueueSchema};`);
   }
   db;
   snapshot;
@@ -673,6 +732,10 @@ var ActivityStore = class {
     return this.get(session, next.id);
   }
   write(session, id, channel, text, append = false) {
+    if (this.db.prepare("SELECT 1 FROM replay_pruned_bodies WHERE session=? AND id=?").get(session, id)) {
+      this.db.prepare("DELETE FROM activity_chunks WHERE session=? AND id=?").run(session, id);
+      this.db.prepare("DELETE FROM replay_pruned_bodies WHERE session=? AND id=?").run(session, id);
+    }
     if (!append) {
       this.db.prepare("DELETE FROM activity_chunks WHERE session=? AND id=? AND channel=?").run(session, id, channel);
       this.db.prepare("DELETE FROM activity_channels WHERE session=? AND id=? AND channel=?").run(session, id, channel);
@@ -681,7 +744,10 @@ var ActivityStore = class {
     const insert = this.db.prepare("INSERT INTO activity_chunks VALUES(?,?,?,?,?,?)");
     let chunk = "", size = 0;
     const flush = () => {
-      if (size) insert.run(session, id, channel, start2, size, chunk);
+      if (!size) return;
+      const bytes = Buffer.byteLength(chunk);
+      const packed = bytes >= 256 ? (0, import_node_zlib.deflateRawSync)(chunk, { level: 1 }) : void 0;
+      insert.run(session, id, channel, start2, size, packed && packed.length < bytes ? packed : chunk);
       start2 += size;
       chunk = "";
       size = 0;
@@ -706,7 +772,11 @@ var ActivityStore = class {
     const first = this.db.prepare("SELECT start FROM activity_chunks WHERE session=? AND id=? AND channel=? AND start<=? ORDER BY start DESC LIMIT 1").get(session, id, channel, offset)?.start ?? offset;
     const rows = this.db.prepare(`SELECT start,text FROM activity_chunks
       WHERE session=? AND id=? AND channel=? AND start>=? AND start<? ORDER BY start`).all(session, id, channel, first, end);
-    return { text: rows.map((row) => Array.from(row.text).slice(Math.max(0, offset - row.start), end - row.start).join("")).join(""), offset, next: end < total ? end : null, total };
+    const text = rows.map((row) => {
+      const chunk = typeof row.text === "string" ? row.text : (0, import_node_zlib.inflateRawSync)(row.text, { maxOutputLength: 64e3 }).toString("utf8");
+      return Array.from(chunk).slice(Math.max(0, offset - row.start), end - row.start).join("");
+    }).join("");
+    return { text, offset, next: end < total ? end : null, total };
   }
   list(session, query = {}) {
     const limit = Math.max(1, Math.min(200, Math.trunc(query.limit ?? 100)));
@@ -751,7 +821,10 @@ var Store = class _Store {
       this.activities = new ActivityStore(db, (session) => this.snapshot(session), true);
       return;
     }
-    db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000;
+    db.exec("PRAGMA busy_timeout=3000");
+    const fresh = db.prepare("PRAGMA page_count").get().page_count === 0;
+    if (fresh) db.exec("PRAGMA auto_vacuum=INCREMENTAL");
+    db.exec(`PRAGMA journal_mode=WAL;
       CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, state TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS events (session TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(session,id));
       CREATE TABLE IF NOT EXISTS turns (session TEXT NOT NULL, id TEXT NOT NULL, number INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(session,id));
@@ -765,6 +838,7 @@ var Store = class _Store {
       CREATE TABLE IF NOT EXISTS threshold_marks (session TEXT PRIMARY KEY,at INTEGER NOT NULL,data TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS threshold_marks_order ON threshold_marks(at DESC,session) WHERE json_array_length(data,'$.hits')>0;`);
     this.activities = new ActivityStore(db, (session) => this.snapshot(session));
+    if (fresh) db.exec(`CREATE INDEX IF NOT EXISTS replay_activity_age ON activities(${activityAge}) WHERE status NOT IN ('running','streaming')`);
   }
   db;
   config;
@@ -819,7 +893,7 @@ var Store = class _Store {
       for (const event of events) {
         if (this.db.prepare("SELECT 1 FROM events WHERE session=? AND id=?").get(session, event.id)) continue;
         const beforeAlerts = new Set(monitor.state.alerts.map((alert) => alert.id));
-        if (event.type === "turn" && monitor.state.turn && monitor.state.turn.id !== event.turnId) {
+        if (event.type === "turn" && monitor.state.turn && monitor.state.turn.ended === void 0 && monitor.state.turn.id !== event.turnId) {
           monitor.accept({ type: "complete", id: `${event.id}:previous`, at: event.at });
           this.saveRecords(session, monitor.state);
         }
@@ -852,7 +926,7 @@ var Store = class _Store {
   }
   saveRecords(session, state) {
     const t = state.turn, step = state.step;
-    if (t) this.db.prepare("INSERT OR REPLACE INTO turns VALUES (?,?,?,?)").run(session, t.id, t.number, JSON.stringify(t));
+    if (t && (step || t.id !== state.retiredTurn)) this.db.prepare("INSERT OR REPLACE INTO turns VALUES (?,?,?,?)").run(session, t.id, t.number, JSON.stringify(t));
     if (step) this.db.prepare("INSERT OR REPLACE INTO steps VALUES (?,?,?,?,?,?)").run(session, step.id, step.turnNumber, step.number, step.growth, JSON.stringify(step));
   }
   snapshot(session) {
@@ -871,7 +945,12 @@ var Store = class _Store {
     return row ? JSON.parse(row.data) : void 0;
   }
   clearMark(session, at) {
-    const record = { sessionId: session, turn: this.snapshot(session)?.turn?.number ?? 0, at, updated: at, hits: [], deleted: true };
+    const turn = this.snapshot(session)?.turn;
+    if (turn && turn.ended === void 0) {
+      this.db.prepare("UPDATE sessions SET state=json_set(state,'$.turn.ended',?,'$.turn.interrupted',json('true')) WHERE id=?").run(at, session);
+      this.db.prepare("UPDATE turns SET data=json_set(data,'$.ended',?,'$.interrupted',json('true')) WHERE session=? AND id=?").run(at, session, turn.id);
+    }
+    const record = { sessionId: session, turn: turn?.number ?? 0, at, updated: at, hits: [], deleted: true };
     this.db.prepare("INSERT OR REPLACE INTO threshold_marks VALUES(?,?,?)").run(session, at, JSON.stringify(record));
   }
   marks(limit = 200, after) {
@@ -1039,6 +1118,11 @@ var GlobalAlertService = class {
   running;
   recovery = { recovered: 0, limitations: [], omittedLimitations: 0 };
   async handle(url, method, input) {
+    if (url.pathname === "/replay-settings") {
+      if (method === "GET") return this.history.replay.read();
+      if (method === "POST") return this.history.replay.save(input);
+      throw new Error("Unsupported replay settings method");
+    }
     if (url.pathname === "/notification-settings") {
       if (method === "GET") return this.history.settings();
       if (method === "POST") return this.history.setSettings(input);

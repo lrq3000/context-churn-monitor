@@ -39,7 +39,7 @@ test('npm publication identifies the public package, author and Apache license',
 test('npm archive contains loadable backend, hook, worker, skill and OpenChamber installation resources', () => {
   for (const path of [
     ...Object.values(manifest.exports).map(path => String(path).replace(/^\.\//, '')),
-    'dist/cli.js', 'dist/reports/export-worker.js',
+    'dist/cli.js', 'dist/reports/export-worker.js', 'dist/storage/replay-worker.js', 'dist/storage/replay-retention.js',
     'plugin.json', 'hooks/hooks.json', 'config.schema.json',
     'skills/context-churn-diagnostics/SKILL.md',
     'openchamber/package.json', 'openchamber/panel/index.html',

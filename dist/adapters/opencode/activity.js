@@ -14,6 +14,10 @@ export class OpenCodeActivity {
     event(event) {
         const d = event.data, session = d.sessionID, type = event.type.replace('session.', '');
         const a = this.store.activities, state = this.store.snapshot(session);
+        if (type === 'inbox.cancelled') {
+            this.store.db.prepare('DELETE FROM kv WHERE key IN (?,?)').run(`replay:inbox:${session}:${d.inboxID}`, `inbox:${session}:${d.inboxID}`);
+            return;
+        }
         if (type === 'inbox.enqueued') {
             const item = d.item?.payload?.files ? { ...d.item, payload: { ...d.item.payload, files: d.item.payload.files.map((file) => this.attachment(file)) } } : d.item;
             this.store.set(`replay:inbox:${session}:${d.inboxID}`, item);
@@ -106,6 +110,7 @@ export class OpenCodeActivity {
             write(row, 'input', typeof text === 'string' ? text : JSON.stringify(text));
             if (item.payload?.files?.length)
                 write(row, 'metadata', JSON.stringify({ attachments: item.payload.files }, null, 2));
+            this.store.db.prepare('DELETE FROM kv WHERE key=?').run(`replay:inbox:${session}:${d.inboxID}`);
             return;
         }
         if (type.startsWith('execution.')) {

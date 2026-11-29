@@ -4,6 +4,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { configure, defaults } from '../core/monitor.js';
 import { openDatabase } from './database.js';
 import { BackendRegistry } from './backend-registry.js';
+import { ReplaySettings } from './replay-policy.js';
 export const alertSource = (path, directory) => {
     const absolute = resolve(path), identity = process.platform === 'win32' ? absolute.toLowerCase() : absolute;
     return { id: createHash('sha256').update(identity).digest('hex'), directory, path: absolute };
@@ -16,6 +17,7 @@ const rank = { recorded: 0, attempted: 1, 'host-accepted': 2, unconfirmed: 2, un
 export class AlertHistory {
     db;
     backends;
+    replay;
     constructor(db) {
         this.db = db;
         db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000;
@@ -24,6 +26,7 @@ export class AlertHistory {
       CREATE INDEX IF NOT EXISTS threshold_events_order ON threshold_events(at DESC,id DESC);
       CREATE TABLE IF NOT EXISTS alert_sources (id TEXT PRIMARY KEY,directory TEXT NOT NULL,path TEXT NOT NULL);`);
         this.backends = new BackendRegistry(db);
+        this.replay = new ReplaySettings(db);
     }
     static async open(path = alertsPath()) { return new AlertHistory(await openDatabase(path)); }
     settings() {

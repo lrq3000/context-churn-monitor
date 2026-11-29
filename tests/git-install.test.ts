@@ -59,7 +59,7 @@ test('the legacy UI-only Git subfolder retains a self-contained panel and servic
 });
 
 test('the Git installation loads the backend without dependencies and ships its worker, hooks and skill', () => {
-  for (const path of ['dist/reports/export-worker.js', 'dist/cli.js', 'hooks/hooks.json', 'skills/context-churn-diagnostics/SKILL.md']) {
+  for (const path of ['dist/reports/export-worker.js', 'dist/storage/replay-worker.js', 'dist/cli.js', 'hooks/hooks.json', 'skills/context-churn-diagnostics/SKILL.md']) {
     assert.ok(existsSync(join(installation.root, path)), `Missing Git installation resource: ${path}`);
   }
   const entry = pathToFileURL(join(installation.root, 'dist/adapters/opencode/index.js')).href;
