@@ -67,6 +67,8 @@ The extension is updateable directly from the same interface, when this reposito
 
 Since OpenChamber v2.7.1, plugins are supported on Android and iOS, as well as in the desktop and web interfaces. This interface support does not remove the backend, service, permission or host requirements below.
 
+![Context Churn Monitor in a right-hand panel beside a sample conversation in the demo workspace](docs/images/openchamber-side-panel.png)
+
 #### OpenChamber extension detailed architecture details
 The rest of this section is AI-generated fluff, feel free to ignore, it is irrelevant to install, but can be interesting if you want to contribute to the codebase.
 
@@ -183,6 +185,13 @@ History records crossings even if desktop notification delivery is unavailable. 
 OpenChamber threshold notifications identify the thread title and project/worktree folder name. Release 0.2.1 supplies the originating `sessionId` and `directory` to the existing host notification API so a click can open that thread. Title lookup is bounded to one second and falls back to the session ID when unavailable; visible text is bounded to the host's limits and does not add message contents or full filesystem paths. Thread/project names may be visible on the lock screen. Existing host notification preferences, threshold/rearm rules and at-most-once delivery attempts remain unchanged. Earlier generic notifications cannot be repaired retroactively; use a newly emitted alert to verify navigation.
 
 The panel offers a chronological activity rail grouped by turn/request, all/current/recent scopes, summary search, type filters, Expand all and 50-row pages. Thinking, responses, commands, reads, patches, skill loads, compactions, retries and exposed conversation updates use readable titles. Host titles take precedence where available; other titles use deterministic excerpts. Failed/interrupted activity is explicit; IDs and successful transport details are expanded technical information. One shared notice explains request-boundary growth without assigning tool-by-tool token costs. Expanded completed rows survive polling, and text loads only when expanded, with Load more for larger bodies.
+
+<details>
+<summary>Screenshot: full replay view</summary>
+
+![Full Context Churn Monitor view showing metrics, notification history, the activity timeline with an expanded response, and the export and analysis controls](docs/images/full-replay-view.png)
+
+</details>
 
 SQLite stores indexed activity metadata separately from complete host-exposed input/output/error text and metadata channels. Stream fragments append as Unicode-paged chunks; canonical terminal text replaces them. New text chunks are compressed losslessly when that saves space, and existing uncompressed chunks remain readable. First-observed order and originating request association are stable, including late tool results. Incomplete activities remain marked after interruption or monitor restart. Capture includes only events/text exposed by the host while monitoring is active; it does not reveal hidden reasoning, fetch binary attachments or recover offline events. Host-truncated direct shell output remains explicitly incomplete. Child-session activity stays separate while parent delegation/results are visible as tool activity. Polling uses lightweight metadata rather than full transcripts. Native warnings persist in snapshots and log to the host; optional notifications remain best-effort.
 
