@@ -4,6 +4,8 @@ Agents can get stuck spending way too many tokens in **context sinks**, such as 
 
 **Context Churn Monitor** shows how much context grew over a turn, alerts on repeated compactions, and gives you a debugger-like step-by-step, call-by-call replay to investigate what happened exactly and when, with an optional automated LLM analysis to brainstorm what to fix in an instant.
 
+![Context Churn Monitor in a right-hand panel beside a sample conversation in the demo workspace](docs/images/openchamber-side-panel.png)
+
 The backend supports OpenCode V2 and can use available modern Codex hook evidence. The [OpenChamber extension](#openchamber) brings monitoring, session marks and replay to desktop, web and mobile, and can activate the OpenCode backend and diagnostic skill in one installation.
 
 Ask your agent to guide you through installing this extension:
@@ -11,6 +13,10 @@ Ask your agent to guide you through installing this extension:
 ```
 Install or guide me through the installation of https://github.com/lrq3000/context-churn-monitor
 ```
+
+<a href="docs/images/full-replay-view.png"><img src="docs/images/full-replay-view.png" width="440" alt="Full Context Churn Monitor replay view with an expanded activity, metrics, notifications, and export and analysis controls"></a>
+
+*Full replay view. Select the screenshot to see it at full size.*
 
 ## What is a context sink?
 
@@ -22,7 +28,7 @@ The same increase of 10,000 tokens takes up **20 percentage points** of a 50,000
 - **Find where context grew.** Open **View steps** for a chronological [replay and request diagnostics](#reports-storage-and-analysis). Compare growth between model requests with nearby tool calls and results, messages, visible reasoning and compactions. Revisit the captured details later in the panel or an HTML/JSON export.
 - **Decide what to change.** Inspect the evidence yourself or ask for an optional model-assisted diagnosis. Monitoring, replay, exports and analysis preparation make no model calls.
 
-To our knowledge, we are the first to coin this term of context sink. 
+To our knowledge, we are the first to coin this term of context sink.
 
 ## What is Context Churn Monitor and how it works
 
@@ -66,8 +72,6 @@ To install in OpenChamber it's very easy: just open the Settings dialog and go t
 The extension is updateable directly from the same interface, when this repository gets updated, OpenChamber will add a label in the top right corner of the extension's card with the new version available and offer to update. If for some reason OpenChamber can't replace the files and breaks the update process, you can just delete the extension and reinstall it from the github URL.
 
 Since OpenChamber v2.7.1, plugins are supported on Android and iOS, as well as in the desktop and web interfaces. This interface support does not remove the backend, service, permission or host requirements below.
-
-![Context Churn Monitor in a right-hand panel beside a sample conversation in the demo workspace](docs/images/openchamber-side-panel.png)
 
 #### OpenChamber extension detailed architecture details
 The rest of this section is AI-generated fluff, feel free to ignore, it is irrelevant to install, but can be interesting if you want to contribute to the codebase.
@@ -185,13 +189,6 @@ History records crossings even if desktop notification delivery is unavailable. 
 OpenChamber threshold notifications identify the thread title and project/worktree folder name. Release 0.2.1 supplies the originating `sessionId` and `directory` to the existing host notification API so a click can open that thread. Title lookup is bounded to one second and falls back to the session ID when unavailable; visible text is bounded to the host's limits and does not add message contents or full filesystem paths. Thread/project names may be visible on the lock screen. Existing host notification preferences, threshold/rearm rules and at-most-once delivery attempts remain unchanged. Earlier generic notifications cannot be repaired retroactively; use a newly emitted alert to verify navigation.
 
 The panel offers a chronological activity rail grouped by turn/request, all/current/recent scopes, summary search, type filters, Expand all and 50-row pages. Thinking, responses, commands, reads, patches, skill loads, compactions, retries and exposed conversation updates use readable titles. Host titles take precedence where available; other titles use deterministic excerpts. Failed/interrupted activity is explicit; IDs and successful transport details are expanded technical information. One shared notice explains request-boundary growth without assigning tool-by-tool token costs. Expanded completed rows survive polling, and text loads only when expanded, with Load more for larger bodies.
-
-<details>
-<summary>Screenshot: full replay view</summary>
-
-![Full Context Churn Monitor view showing metrics, notification history, the activity timeline with an expanded response, and the export and analysis controls](docs/images/full-replay-view.png)
-
-</details>
 
 SQLite stores indexed activity metadata separately from complete host-exposed input/output/error text and metadata channels. Stream fragments append as Unicode-paged chunks; canonical terminal text replaces them. New text chunks are compressed losslessly when that saves space, and existing uncompressed chunks remain readable. First-observed order and originating request association are stable, including late tool results. Incomplete activities remain marked after interruption or monitor restart. Capture includes only events/text exposed by the host while monitoring is active; it does not reveal hidden reasoning, fetch binary attachments or recover offline events. Host-truncated direct shell output remains explicitly incomplete. Child-session activity stays separate while parent delegation/results are visible as tool activity. Polling uses lightweight metadata rather than full transcripts. Native warnings persist in snapshots and log to the host; optional notifications remain best-effort.
 
